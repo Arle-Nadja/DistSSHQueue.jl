@@ -266,7 +266,7 @@ end
 """Byte-copy the controller `run.toml` under [`queue_data_dir`](@ref).
 
 Does not rewrite the file. A missing file leaves the archive and ship keys
-unset. `content_tree_hash` and `remote_run_id` come from the public
+unset. `content_tree_hash` and `remote_ship_id` come from the public
 accessors on a `DistSSHJobResult` and are omitted when those return `nothing`.
 """
 function _archive_controller_run_toml!(j::Job, result = nothing)
@@ -280,14 +280,14 @@ function _archive_controller_run_toml!(j::Job, result = nothing)
     j.kwargs["run_toml_archive"] = abspath(dest)
     result isa DistSSHRun.DistSSHJobResult || return nothing
     _store_kw_string!(j, "content_tree_hash", DistSSHRun.result_content_tree_hash(result))
-    _store_kw_string!(j, "remote_run_id", DistSSHRun.result_remote_run_id(result))
+    _store_kw_string!(j, "remote_ship_id", DistSSHRun.result_ship_id(result))
     return nothing
 end
 
 """Copy archive keys from the runner snapshot onto the persisted row."""
 function _copy_archived_run_toml!(j::Job, snap)
     snap isa Job || return nothing
-    for key in ("run_toml_sha256", "run_toml_archive", "content_tree_hash", "remote_run_id")
+    for key in ("run_toml_sha256", "run_toml_archive", "content_tree_hash", "remote_ship_id")
         _store_kw_string!(j, key, get(snap.kwargs, key, nothing))
     end
     return nothing
@@ -342,7 +342,7 @@ function _warn_content_tree_divergence!(jobs, j::Job)
         _has_content_tree_warning(other) && return nothing
     end
     msg = "content_tree_hash differs across submission $(sub)"
-    DistSSHRun.print_warn(msg; io = stderr)
+    DistSSHRun.DistSSHBase.CLI.print_warn(msg; io = stderr)
     _append_warning_dicts!(
         j,
         [Dict{String, Any}("kind" => "content_tree_hash", "message" => msg)],
@@ -377,7 +377,7 @@ end
 
 """Artifact leaf from `kit.result` or `run.toml`. Never the `runs/` sidecar itself.
 
-`terminate_run!` records the directory it was given as `output_dir` when
+`cancel!` records the directory it was given as `output_dir` when
 `kit.result` is missing. That directory is this sidecar, so it is skipped
 and `run.toml` `output_dir` is used instead.
 """
@@ -418,6 +418,7 @@ end
 Allow-list is DistSSHRun `execute_detached_accepts`.
 """
 function execute_kwargs(j::Job)
+    _reject_run_id(j.kwargs)
     raw = kit_kwargs(j.kwargs)
     acc = Pair{Symbol, Any}[]
     for (k, v) in pairs(raw)
@@ -431,7 +432,7 @@ function execute_kwargs(j::Job)
         k === :submission && continue
         k === :cancel && continue
         k === :phase && continue
-        k === :remote_run_id && continue
+        k === :remote_ship_id && continue
         k === :content_tree_hash && continue
         k === :run_toml_archive && continue
         k === :run_toml_sha256 && continue
@@ -445,11 +446,11 @@ function execute_kwargs(j::Job)
         push!(acc, k => v)
     end
     kw = (; acc...)
-    rid = _job_run_id(j)
-    if rid !== nothing && !haskey(kw, :run_id)
+    ship_id = _job_ship_id(j)
+    if ship_id !== nothing && !haskey(kw, :ship_id)
         throw(
             ErrorException(
-                "job $(j.id) has run_id $(rid) but DistSSHRun.execute!(:$(j.kind); detached=true) does not accept run_id=; DistSSHRun PR 402 is required",
+                "job $(j.id) has ship_id $(ship_id) but DistSSHRun.execute!(:$(j.kind); detached=true) does not accept ship_id=",
             ),
         )
     end
@@ -474,7 +475,7 @@ function kit_run_dir(j::Job)::Union{Nothing, String}
     return isempty(s) ? nothing : s
 end
 
-"""Dir for `kit.pid` / `terminate_run!`: Kit `runs/` first, else the artifact leaf."""
+"""Dir for `kit.pid` / `cancel!`: Kit `runs/` first, else the artifact leaf."""
 function kit_sidecar_dir(j::Job)::Union{Nothing, String}
     rd = kit_run_dir(j)
     rd !== nothing && return rd
@@ -598,16 +599,16 @@ function run_kit(
         still_running = Returns(true),
         cancel_requested = Returns(false),
         on_warnings = Returns(nothing),
-        on_run_id = Returns(nothing),
+        on_ship_id = Returns(nothing),
         execute = DistSSHRun.execute!,
-        terminate = DistSSHRun.terminate_run!,
+        terminate = DistSSHRun.cancel!,
     )
     _queue_kit_setup!(
         j,
         on_phase;
         cancel_requested = cancel_requested,
         on_warnings = on_warnings,
-        on_run_id = on_run_id,
+        on_ship_id = on_ship_id,
     )
     on_phase(nothing)
     _throw_if_cancelled(cancel_requested)
@@ -861,35 +862,13 @@ function copy_setup_logs!(j::Job, snap)
     return nothing
 end
 
-const _RUN_ID_KW = "run_id"
+const _SHIP_ID_KW = "ship_id"
 const _SHIP_HOSTS_KW = "ship_hosts"
 const _SHIP_PROJECT_KW = "ship_project"
 const _SHIP_DEPLOY_ROOT_KW = "ship_deploy_root"
 
-function _job_run_id(j::Job)::Union{Nothing, String}
-    raw = get(j.kwargs, _RUN_ID_KW, nothing)
-    raw isa AbstractString || return nothing
-    text = strip(String(raw))
-    return isempty(text) ? nothing : text
-end
-
-"""DistSSHRun ship id from `result_remote_run_id`. Missing API is a Run prerequisite."""
-function _ship_result_run_id(result)::Union{Nothing, String}
-    isdefined(DistSSHRun, :result_remote_run_id) || throw(
-        ErrorException(
-            "DistSSHRun.result_remote_run_id is required; DistSSHRun PR 357 must merge first",
-        ),
-    )
-    return DistSSHRun.result_remote_run_id(result)
-end
-
-function _validate_job_run_id(raw)::String
-    isdefined(DistSSHRun, :validate_run_id) || throw(
-        ErrorException(
-            "DistSSHRun.validate_run_id is required; lockstep with DistSSHRun PR 402",
-        ),
-    )
-    return DistSSHRun.validate_run_id(raw)
+function _job_ship_id(j::Job)::Union{Nothing, String}
+    return get(j.kwargs, _SHIP_ID_KW, nothing)
 end
 
 function _session_remote_text(session)::Union{Nothing, String}
@@ -961,14 +940,14 @@ function _ship_deploy_root_from_job(j::Job)::Union{Nothing, String}
     return isempty(text) ? nothing : text
 end
 
-"""Refuse a recorded run id that belongs to another job, host set, project, or deploy root."""
-function _assert_run_id_context!(
+"""Refuse a recorded ship id that belongs to another job, host set, project, or deploy root."""
+function _assert_ship_id_context!(
         j::Job,
         proj::AbstractString,
         session,
         children::AbstractVector{<:AbstractString},
     )
-    id = _job_run_id(j)
+    id = _job_ship_id(j)
     id === nothing && return nothing
     stored_hosts = get(j.kwargs, _SHIP_HOSTS_KW, nothing)
     if stored_hosts isa AbstractVector
@@ -976,7 +955,7 @@ function _assert_run_id_context!(
         now_hosts = String[String(h) for h in children]
         _same_name_set(stored, now_hosts) || throw(
             ErrorException(
-                "job $(j.id) run_id $(id) was recorded for hosts $(stored), not $(now_hosts)",
+                "job $(j.id) ship_id $(id) was recorded for hosts $(stored), not $(now_hosts)",
             ),
         )
     end
@@ -984,7 +963,7 @@ function _assert_run_id_context!(
     if stored_proj isa AbstractString && !isempty(strip(String(stored_proj)))
         String(stored_proj) == canonical_local_path(proj) || throw(
             ErrorException(
-                "job $(j.id) run_id $(id) was recorded for project $(stored_proj), not $(canonical_local_path(proj))",
+                "job $(j.id) ship_id $(id) was recorded for project $(stored_proj), not $(canonical_local_path(proj))",
             ),
         )
     end
@@ -993,31 +972,31 @@ function _assert_run_id_context!(
         now_remote = _session_remote_text(session)
         stored_remote == now_remote || throw(
             ErrorException(
-                "job $(j.id) run_id $(id) was recorded for remote $(repr(stored_remote)), not $(repr(now_remote))",
+                "job $(j.id) ship_id $(id) was recorded for remote $(repr(stored_remote)), not $(repr(now_remote))",
             ),
         )
     end
     return nothing
 end
 
-function _record_job_run_id!(
+function _record_job_ship_id!(
         j::Job,
-        run_id::AbstractString,
+        ship_id::AbstractString,
         children::AbstractVector{<:AbstractString},
         proj::AbstractString,
         remote,
     )
-    id = _validate_job_run_id(run_id)
+    id = DistSSHRun.validate_ship_id(ship_id)
     id == j.id && throw(
         ErrorException(
-            "run id $(id) is this job's Queue id; DistSSHRun ship ids are not DistSSHQueue job ids",
+            "ship id $(id) is this job's Queue id; DistSSHRun ship ids are not DistSSHQueue job ids",
         ),
     )
-    prev = _job_run_id(j)
+    prev = _job_ship_id(j)
     if prev !== nothing && prev != id
         throw(
             ErrorException(
-                "job $(j.id) already has run_id $(prev); refusing $(id)",
+                "job $(j.id) already has ship_id $(prev); refusing $(id)",
             ),
         )
     end
@@ -1029,14 +1008,14 @@ function _record_job_run_id!(
         nothing
     end
     if prev == id
-        _assert_run_id_context!(
+        _assert_ship_id_context!(
             j,
             proj,
             (; remote = now_remote),
             host_names,
         )
     end
-    j.kwargs[_RUN_ID_KW] = id
+    j.kwargs[_SHIP_ID_KW] = id
     j.kwargs[_SHIP_HOSTS_KW] = host_names
     j.kwargs[_SHIP_PROJECT_KW] = canonical_local_path(proj)
     if now_remote === nothing
@@ -1047,9 +1026,9 @@ function _record_job_run_id!(
     return id
 end
 
-function copy_job_run_id!(j::Job, snap)
+function copy_job_ship_id!(j::Job, snap)
     snap isa Job || return nothing
-    id = _job_run_id(snap)
+    id = _job_ship_id(snap)
     id === nothing && return nothing
     hosts = get(snap.kwargs, _SHIP_HOSTS_KW, String[])
     hosts isa AbstractVector || (hosts = String[])
@@ -1059,7 +1038,7 @@ function copy_job_run_id!(j::Job, snap)
         fallback isa AbstractString || return nothing
         proj = fallback
     end
-    _record_job_run_id!(
+    _record_job_ship_id!(
         j,
         id,
         String[String(h) for h in hosts],
@@ -1069,10 +1048,10 @@ function copy_job_run_id!(j::Job, snap)
     return nothing
 end
 
-function _persist_job_run_id!(
+function _persist_job_ship_id!(
         q::Queue,
         id::AbstractString,
-        run_id::AbstractString,
+        ship_id::AbstractString,
         children,
         proj::AbstractString,
         remote,
@@ -1082,7 +1061,7 @@ function _persist_job_run_id!(
             reload_keep_live!(q)
             i = _index_id(q.jobs, id)
             i === nothing && return nothing
-            _record_job_run_id!(q.jobs[i], run_id, children, proj, remote)
+            _record_job_ship_id!(q.jobs[i], ship_id, children, proj, remote)
             _persist!(q)
             return nothing
         end
@@ -1090,19 +1069,19 @@ function _persist_job_run_id!(
     return nothing
 end
 
-function _pin_ship_run_id!(
+function _pin_ship_id!(
         j::Job,
         result,
         session,
         proj::AbstractString;
-        on_run_id = Returns(nothing),
+        on_ship_id = Returns(nothing),
     )::String
     _require_kit_setup_ok!(result, "ship-tree")
     failed = _ship_failed_hosts(result)
     if failed !== nothing && !isempty(failed)
         throw(
             ErrorException(
-                "DistSSHKit setup! ship-tree failed on hosts $(failed); not pinning a run id",
+                "DistSSHKit setup! ship-tree failed on hosts $(failed); not pinning a ship id",
             ),
         )
     end
@@ -1113,32 +1092,22 @@ function _pin_ship_run_id!(
             !_same_name_set(ok_names, wanted)
         throw(
             ErrorException(
-                "DistSSHKit setup! ship-tree host set $(ok_names) does not match job $(j.id) children $(wanted); not pinning a run id",
+                "DistSSHKit setup! ship-tree host set $(ok_names) does not match job $(j.id) children $(wanted); not pinning a ship id",
             ),
         )
     end
-    raw = _ship_result_run_id(result)
-    if !(raw isa AbstractString)
-        throw(
-            ErrorException(
-                "DistSSHKit setup! ship-tree succeeded without a ship id (result_remote_run_id); DistSSHRun PR 357 is required",
-            ),
-        )
+    raw = DistSSHRun.result_ship_id(result)
+    if raw === nothing || isempty(strip(raw))
+        throw(ErrorException("DistSSHKit setup! ship-tree succeeded without a ship id (result_ship_id)"))
     end
-    text = String(raw::AbstractString)
-    isempty(strip(text)) && throw(
-        ErrorException(
-            "DistSSHKit setup! ship-tree succeeded without a ship id (result_remote_run_id); DistSSHRun PR 357 is required",
-        ),
-    )
-    id = _record_job_run_id!(
+    id = _record_job_ship_id!(
         j,
-        text,
+        raw,
         children,
         proj,
         _session_remote_text(session),
     )
-    on_run_id(id, children, proj, _session_remote_text(session))
+    on_ship_id(id, children, proj, _session_remote_text(session))
     return id
 end
 
@@ -1149,8 +1118,10 @@ function _queue_kit_setup!(
         kit_doctor! = DistSSHRun.doctor!,
         cancel_requested = Returns(false),
         on_warnings = Returns(nothing),
-        on_run_id = Returns(nothing),
+        on_ship_id = Returns(nothing),
     )
+    _reject_run_id(j.kwargs)
+    _validate_ship_id_kw!(j.kwargs)
     _queue_env_on(NO_KIT_SETUP_ENV) && return nothing
     _assert_enqueue_tree_unchanged!(j)
     proj = get(j.kwargs, "project", nothing)
@@ -1165,9 +1136,12 @@ function _queue_kit_setup!(
         return nothing
     end
     try
-        # Run 0.2 `:ship_tree` refuses a missing remote root. `:remote_root`
-        # creates an absolute one. A relative or missing remote is left alone.
-        if _absolute_remote_path(session.remote)
+        # An explicit or persisted pin selects an existing shipment. Do not
+        # create another tree or touch a different deployment root.
+        ship_id = _job_ship_id(j)
+        if ship_id !== nothing
+            _assert_ship_id_context!(j, String(proj), session, children)
+        elseif _absolute_remote_path(session.remote)
             on_phase("remote-root")
             _require_kit_setup_ok!(kit_setup!(session, :remote_root), "remote-root")
             _throw_if_cancelled(cancel_requested)
@@ -1177,21 +1151,22 @@ function _queue_kit_setup!(
         on_phase("instantiate")
         _queue_local_instantiate!(String(proj))
         _throw_if_cancelled(cancel_requested)
-        on_phase("ship-tree")
-        # Run 0.2 rejects `:rsync` and `gitignore=false`. `.gitignore` is the filter.
-        shipped = kit_setup!(session, :ship_tree)
-        rid = _pin_ship_run_id!(
-            j, shipped, session, String(proj); on_run_id = on_run_id,
-        )
-        _throw_if_cancelled(cancel_requested)
-        _assert_run_id_context!(j, String(proj), session, children)
+        if ship_id === nothing
+            on_phase("ship-tree")
+            shipped = kit_setup!(session, :ship_tree)
+            ship_id = _pin_ship_id!(
+                j, shipped, session, String(proj); on_ship_id = on_ship_id,
+            )
+            _throw_if_cancelled(cancel_requested)
+            _assert_ship_id_context!(j, String(proj), session, children)
+        end
         _require_kit_setup_ok!(
-            kit_setup!(session, :instantiate; run_id = rid),
+            kit_setup!(session, :instantiate; ship_id = ship_id),
             "instantiate",
         )
         _throw_if_cancelled(cancel_requested)
         on_phase("doctor")
-        checked = kit_doctor!(session; deploy = true, run_id = rid)
+        checked = kit_doctor!(session; deploy = true, ship_id = ship_id)
         added = _setup_warning_dicts(checked)
         _append_warning_dicts!(j, added)
         on_warnings(added)
@@ -1259,7 +1234,7 @@ end
 id and the disk row is not `:cancelled` (stale `load!` may have written
 `:failed` without `kit.pid`; a later `_finish!(:done)` must still land).
 Client `cancel!` persists `:cancelled`: that row wins, and `live_id` is
-dropped so `_finish!(:done)` after `terminate_run!` cannot resurrect the
+dropped so `_finish!(:done)` after `cancel!` cannot resurrect the
 run.
 """
 function reload_keep_live!(q::Queue)
@@ -1313,6 +1288,8 @@ function _submit!(q::Queue, kind::Symbol, script::AbstractString, hosts; kwargs.
     toks = String[String(x) for x in hosts]
     fresh = q.follow_config ? config_host_names(load_config()) : nothing
     kw = Dict{String, Any}(String(k) => v for (k, v) in pairs(kwargs))
+    _reject_run_id(kw)
+    _validate_ship_id_kw!(kw)
     haskey(kw, "yes") && throw(
         ArgumentError(
             "submit! does not accept yes=; confirmation is CLI-only (pass -y/--yes to julia -m DistSSHKit). " *
@@ -1354,13 +1331,6 @@ function _submit!(q::Queue, kind::Symbol, script::AbstractString, hosts; kwargs.
             else
                 j.kwargs["submission"] = j.id
             end
-            raw_run_id = get(j.kwargs, _RUN_ID_KW, nothing)
-            if raw_run_id isa AbstractString
-                text = strip(String(raw_run_id))
-                if !isempty(text)
-                    j.kwargs[_RUN_ID_KW] = _validate_job_run_id(text)
-                end
-            end
             push!(q.jobs, j)
             _persist!(q)
             return j.id
@@ -1388,7 +1358,7 @@ function submit!(q::Queue, script::AbstractString, hosts::AbstractVector{<:Abstr
     return _submit!(q, kind, script, hosts; kwargs...)
 end
 
-"""Cancel `:queued` now. A `:running` job with no live `kit.pid` stays `:running` and records a cancel flag, so the slot stays taken until setup stops. A live `kit.pid` under the run dir or `output_dir` is `terminate_run!` and `:cancelled`. That stop sends SIGINT once, waits 30 seconds or `DISTSSH_WAIT_SIGINT_GRACE` in this process (`0` sends no SIGINT), then SIGTERM. The tagged-worker reap has its own bound and still returns when a host is unreachable.
+"""Cancel `:queued` now. A `:running` job with no live `kit.pid` stays `:running` and records a cancel flag, so the slot stays taken until setup stops. A live `kit.pid` under the run dir or `output_dir` is `cancel!` and `:cancelled`. That stop sends SIGINT once, waits 30 seconds or `DISTSSH_WAIT_SIGINT_GRACE` in this process (`0` sends no SIGINT), then SIGTERM. The tagged-worker reap has its own bound and still returns when a host is unreachable.
 
 A setup step (`rsync`, `instantiate`, `check`) runs to the end. The flag is read again before the next step and before `execute!`.
 """
@@ -1419,7 +1389,7 @@ function cancel!(q::Queue, id::AbstractString)::Bool
     end
     if action isa Tuple{String, Union{Nothing, String}, Symbol, String}
         running_side, running_out, running_kind, running_id = action
-        term_result = DistSSHRun.terminate_run!(running_side; kind = running_kind)
+        term_result = DistSSHRun.cancel!(running_side; kind = running_kind)
         path = kit_artifact_from_sidecar(running_side)
         path === nothing && (path = running_out)
         _finish!(
@@ -1477,7 +1447,7 @@ function _finish!(
             i === nothing && return nothing
             j = q.jobs[i]
             # `:cancelled` must win a race with the spawn `_finish!(:failed)`
-            # or `:done` after `terminate_run!` (wait can look successful).
+            # or `:done` after `cancel!` (wait can look successful).
             if state === :cancelled
                 (j.state === :running || j.state === :failed || j.state === :done) ||
                     return nothing
@@ -1492,7 +1462,7 @@ function _finish!(
                 j.result_path = String(result_path)
             end
             copy_setup_logs!(j, snap)
-            copy_job_run_id!(j, snap)
+            copy_job_ship_id!(j, snap)
             _copy_archived_run_toml!(j, snap)
             kit_result isa DistSSHRun.DistSSHJobResult &&
                 _archive_controller_run_toml!(j, kit_result)
@@ -1534,9 +1504,9 @@ function _start!(q::Queue, j::Job)
                     still_running = () -> _job_still_running(q, id),
                     cancel_requested = () -> _job_cancel_requested(q, id),
                     on_warnings = entries -> _persist_job_warnings!(q, id, entries),
-                    on_run_id = function (run_id, children, proj, remote)
-                        _persist_job_run_id!(
-                            q, id, run_id, children, proj, remote,
+                    on_ship_id = function (ship_id, children, proj, remote)
+                        _persist_job_ship_id!(
+                            q, id, ship_id, children, proj, remote,
                         )
                         return nothing
                     end,

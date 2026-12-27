@@ -3,9 +3,16 @@ using Dates
 using DistSSHRun
 using DistSSHQueue
 
-function _ok_kit_doctor(session; deploy::Bool, run_id = nothing)
+@testset "shared cancel! dispatch" begin
+    @test DistSSHQueue.cancel! === DistSSHRun.cancel! === DistSSHRun.DistSSHBase.cancel!
+    @test hasmethod(DistSSHQueue.cancel!, Tuple{String})
+    @test hasmethod(DistSSHQueue.cancel!, Tuple{DistSSHRun.DetachedProcess})
+    @test hasmethod(DistSSHRun.cancel!, Tuple{Queue, String})
+end
+
+function _ok_kit_doctor(session; deploy::Bool, ship_id = nothing)
     _ = session
-    _ = run_id
+    _ = ship_id
     deploy || return DistSSHRun.DoctorReport(false, DistSSHRun.SetupWarning[])
     return DistSSHRun.DoctorReport(true, DistSSHRun.SetupWarning[])
 end
@@ -18,7 +25,7 @@ const _TEST_SNAP_A = "20260101T000000Z-aaaaaa"
 const _TEST_SNAP_B = "20260102T000000Z-bbbbbb"
 
 function _ship_sync_ok(
-        run_id::AbstractString = _TEST_SNAP_A;
+        ship_id::AbstractString = _TEST_SNAP_A;
         hosts = DistSSHRun.HostResult[],
     )
     return DistSSHRun.SyncResult(
@@ -27,7 +34,7 @@ function _ship_sync_ok(
         false,
         DistSSHRun.SetupWarning[],
         "0"^40,
-        String(run_id),
+        String(ship_id),
     )
 end
 
@@ -35,30 +42,30 @@ struct _KitSetupOk
     modes::Vector{Symbol}
 end
 
-function (p::_KitSetupOk)(_, mode::Symbol; gitignore::Bool = true, run_id = nothing)
+function (p::_KitSetupOk)(_, mode::Symbol; gitignore::Bool = true, ship_id = nothing)
     push!(p.modes, mode)
     mode === :ship_tree && return _ship_sync_ok()
-    return (; ok = true, gitignore, run_id)
+    return (; ok = true, gitignore, ship_id)
 end
 
-mutable struct _KitDoctorRunIdProbe
-    instantiate_run_id::Union{Nothing, String}
-    doctor_run_id::Union{Nothing, String}
+mutable struct _KitDoctorShipIdProbe
+    instantiate_ship_id::Union{Nothing, String}
+    doctor_ship_id::Union{Nothing, String}
 end
 
-_KitDoctorRunIdProbe() = _KitDoctorRunIdProbe(nothing, nothing)
+_KitDoctorShipIdProbe() = _KitDoctorShipIdProbe(nothing, nothing)
 
-function (p::_KitDoctorRunIdProbe)(_, mode::Symbol; gitignore::Bool = true, run_id = nothing)
+function (p::_KitDoctorShipIdProbe)(_, mode::Symbol; gitignore::Bool = true, ship_id = nothing)
     mode === :ship_tree && return _ship_sync_ok()
     mode === :instantiate &&
-        (p.instantiate_run_id = run_id === nothing ? nothing : String(run_id))
+        (p.instantiate_ship_id = ship_id === nothing ? nothing : String(ship_id))
     return (; ok = true, gitignore)
 end
 
-function (p::_KitDoctorRunIdProbe)(session; deploy::Bool, run_id = nothing)
+function (p::_KitDoctorShipIdProbe)(session; deploy::Bool, ship_id = nothing)
     _ = session
     deploy || throw(ArgumentError("expected deploy=true"))
-    p.doctor_run_id = run_id === nothing ? nothing : String(run_id)
+    p.doctor_ship_id = ship_id === nothing ? nothing : String(ship_id)
     return DistSSHRun.DoctorReport(true, DistSSHRun.SetupWarning[])
 end
 
@@ -69,8 +76,8 @@ struct _KitSetupFail
 end
 _KitSetupFail(bad::Symbol, throw_on_bad::Bool) = _KitSetupFail(bad, throw_on_bad, nothing)
 
-function (p::_KitSetupFail)(_, mode::Symbol; gitignore::Bool = true, run_id = nothing)
-    _ = run_id
+function (p::_KitSetupFail)(_, mode::Symbol; gitignore::Bool = true, ship_id = nothing)
+    _ = ship_id
     if mode !== p.bad
         mode === :ship_tree && return _ship_sync_ok()
         return (; ok = true, gitignore)
@@ -89,16 +96,16 @@ struct _KitSetupWarn
     warnings::Vector{_SetupNote}
 end
 
-function (p::_KitSetupWarn)(_, mode::Symbol; gitignore::Bool = true, run_id = nothing)
+function (p::_KitSetupWarn)(_, mode::Symbol; gitignore::Bool = true, ship_id = nothing)
     _ = p
-    _ = run_id
+    _ = ship_id
     mode === :ship_tree && return _ship_sync_ok()
     return (; ok = true, gitignore)
 end
 
-function (p::_KitSetupWarn)(session; deploy::Bool, run_id = nothing)
+function (p::_KitSetupWarn)(session; deploy::Bool, ship_id = nothing)
     _ = session
-    _ = run_id
+    _ = ship_id
     deploy || return DistSSHRun.DoctorReport(false, DistSSHRun.SetupWarning[])
     warns = [
         DistSSHRun.SetupWarning(String(w.host), w.kind, String(w.message)) for w in p.warnings
@@ -113,8 +120,8 @@ struct _StageRsyncProbe
     manifest::String
 end
 
-function (p::_StageRsyncProbe)(_, mode::Symbol; gitignore::Bool = true, run_id = nothing)
-    _ = run_id
+function (p::_StageRsyncProbe)(_, mode::Symbol; gitignore::Bool = true, ship_id = nothing)
+    _ = ship_id
     push!(p.modes, mode)
     if mode === :ship_tree
         empty!(p.gitignore)
@@ -1103,7 +1110,7 @@ end
     end
 end
 
-@testset "kit setup doctor --deploy receives pinned run_id (Run 0.2)" begin
+@testset "kit setup doctor --deploy receives pinned ship_id (Run 0.2)" begin
     mktempdir() do d
         write_shippable_project!(d)
         script = joinpath(d, "s.jl")
@@ -1118,7 +1125,7 @@ end
             ),
         )
         stamp_enqueue_verify!(j)
-        probe = _KitDoctorRunIdProbe()
+        probe = _KitDoctorShipIdProbe()
         withenv(DistSSHQueue.NO_KIT_SETUP_ENV => nothing) do
             DistSSHQueue._queue_kit_setup!(
                 j,
@@ -1127,8 +1134,8 @@ end
                 kit_doctor! = probe,
             )
         end
-        @test probe.instantiate_run_id == _TEST_SNAP_A
-        @test probe.doctor_run_id == _TEST_SNAP_A
+        @test probe.instantiate_ship_id == _TEST_SNAP_A
+        @test probe.doctor_ship_id == _TEST_SNAP_A
     end
 end
 
@@ -1568,7 +1575,7 @@ end
             script, """
             using DistSSHRun
             function init_output_dir!(_)
-                DistSSHRun.resolve_distributed_output_dir!(ARGS, joinpath(@__DIR__, "output"))
+                DistSSHRun.resolve_output_dir!(ARGS, joinpath(@__DIR__, "output"))
             end
             """
         )
@@ -1619,7 +1626,7 @@ end
     mktempdir() do d
         out = joinpath(d, "kit-out")
         mkpath(out)
-        st = DistSSHRun.kit_process_start_key(getpid())
+        st = DistSSHRun.DistSSHBase.process_start_key(getpid())
         body = st === nothing ? string(getpid(), '\n') : string(getpid(), '\n', st, '\n')
         write(joinpath(out, "kit.pid"), body)
         j = DistSSHQueue.Job(;
@@ -3714,7 +3721,7 @@ end
     end
 end
 
-function _shipped_run_toml(dir::AbstractString; hash = nothing, run_id = nothing)
+function _shipped_run_toml(dir::AbstractString; hash = nothing, ship_id = nothing)
     mkpath(dir)
     lines = String[
         "schema = 1",
@@ -3722,10 +3729,10 @@ function _shipped_run_toml(dir::AbstractString; hash = nothing, run_id = nothing
         "kind = \"go\"",
         "output_dir = $(repr(dir))",
     ]
-    if hash !== nothing || run_id !== nothing
+    if hash !== nothing || ship_id !== nothing
         push!(lines, "", "[provenance.selection]")
         hash !== nothing && push!(lines, "content_tree_hash = $(repr(hash))")
-        run_id !== nothing && push!(lines, "run_id = $(repr(run_id))")
+        ship_id !== nothing && push!(lines, "ship_id = $(repr(ship_id))")
     end
     write(joinpath(dir, "run.toml"), join(lines, "\n") * "\n")
     return nothing
@@ -3746,7 +3753,7 @@ end
         write_shippable_project!(proj)
         withenv("HOME" => home, DistSSHQueue.NO_KIT_SETUP_ENV => "1") do
             src = joinpath(home, "src-run")
-            _shipped_run_toml(src; hash = "hash-aaa", run_id = "run-aaa")
+            _shipped_run_toml(src; hash = "hash-aaa", ship_id = "run-aaa")
             original = read(joinpath(src, "run.toml"))
             result = _kit_result_at(src)
             j = DistSSHQueue.Job(;
@@ -3759,11 +3766,11 @@ end
             @test read(archived) == original
             @test j.kwargs["run_toml_sha256"] == DistSSHRun.file_sha256(archived)
             @test j.kwargs["content_tree_hash"] == "hash-aaa"
-            @test j.kwargs["remote_run_id"] == "run-aaa"
+            @test j.kwargs["remote_ship_id"] == "run-aaa"
             @test !haskey(j.kwargs, "run_toml")
 
             blank = joinpath(home, "blank-run")
-            _shipped_run_toml(blank; hash = "", run_id = "")
+            _shipped_run_toml(blank; hash = "", ship_id = "")
             bare = DistSSHQueue.Job(;
                 kind = :go, script = "a.jl", hosts = String[],
                 kwargs = Dict{String, Any}("run_dir" => blank),
@@ -3771,7 +3778,7 @@ end
             DistSSHQueue._archive_controller_run_toml!(bare, _kit_result_at(blank))
             @test haskey(bare.kwargs, "run_toml_sha256")
             @test !haskey(bare.kwargs, "content_tree_hash")
-            @test !haskey(bare.kwargs, "remote_run_id")
+            @test !haskey(bare.kwargs, "remote_ship_id")
 
             missing = DistSSHQueue.Job(;
                 kind = :go, script = "a.jl", hosts = String[],
@@ -3783,7 +3790,7 @@ end
             @test !haskey(missing.kwargs, "content_tree_hash")
 
             failed_dir = joinpath(home, "failed-run")
-            _shipped_run_toml(failed_dir; hash = "hash-fail", run_id = "run-fail")
+            _shipped_run_toml(failed_dir; hash = "hash-fail", ship_id = "run-fail")
             proc = Base.run(`/usr/bin/false`; wait = false)::Base.Process
             kp = DistSSHRun.DetachedProcess(proc; kind = :go, run_dir = failed_dir)
             failed = DistSSHQueue.Job(;
@@ -3794,11 +3801,11 @@ end
                 execute = (args...; kwargs...) -> (_ = kwargs; kp),
             )
             @test failed.kwargs["content_tree_hash"] == "hash-fail"
-            @test failed.kwargs["remote_run_id"] == "run-fail"
+            @test failed.kwargs["remote_ship_id"] == "run-fail"
             @test read(failed.kwargs["run_toml_archive"]) == read(joinpath(failed_dir, "run.toml"))
 
             cancel_dir = joinpath(home, "cancel-run")
-            _shipped_run_toml(cancel_dir; hash = "hash-cancel", run_id = "run-cancel")
+            _shipped_run_toml(cancel_dir; hash = "hash-cancel", ship_id = "run-cancel")
             held = Base.run(`/usr/bin/true`; wait = false)::Base.Process
             wait(held)
             held_kp = DistSSHRun.DetachedProcess(held; kind = :go, run_dir = cancel_dir)
@@ -3813,10 +3820,10 @@ end
                 terminate = (side; kind) -> (_ = (side, kind); _kit_result_at(cancel_dir; ok = false)),
             )
             @test cancelled.kwargs["content_tree_hash"] == "hash-cancel"
-            @test cancelled.kwargs["remote_run_id"] == "run-cancel"
+            @test cancelled.kwargs["remote_ship_id"] == "run-cancel"
 
             plain_dir = joinpath(home, "plain-run")
-            _shipped_run_toml(plain_dir; hash = "hash-plain", run_id = "run-plain")
+            _shipped_run_toml(plain_dir; hash = "hash-plain", ship_id = "run-plain")
             plain_proc = Base.run(`/usr/bin/true`; wait = false)::Base.Process
             wait(plain_proc)
             plain_kp = DistSSHRun.DetachedProcess(plain_proc; kind = :go, run_dir = plain_dir)
@@ -3832,7 +3839,7 @@ end
             )
             @test haskey(plain_job.kwargs, "run_toml_sha256")
             @test !haskey(plain_job.kwargs, "content_tree_hash")
-            @test !haskey(plain_job.kwargs, "remote_run_id")
+            @test !haskey(plain_job.kwargs, "remote_ship_id")
 
             store = joinpath(home, "jobs.toml")
             script = joinpath(proj, "hold.jl")
@@ -3847,7 +3854,7 @@ end
             @test job(mem, lone).kwargs["submission"] == lone
             @test step!(q) == 1
             side = joinpath(home, "side-run")
-            _shipped_run_toml(side; hash = "hash-side", run_id = "run-side")
+            _shipped_run_toml(side; hash = "hash-side", ship_id = "run-side")
             DistSSHRun._write_kit_result_file(_kit_result_at(side))
             DistSSHQueue._set_running_kit_meta!(q, id; run_dir = side)
             child = Base.run(`sleep 60`; wait = false)
@@ -3863,14 +3870,14 @@ end
             @test read(row.kwargs["run_toml_archive"]) == read(joinpath(side, "run.toml"))
             @test row.kwargs["run_toml_sha256"] == DistSSHRun.file_sha256(row.kwargs["run_toml_archive"])
             @test row.kwargs["content_tree_hash"] == "hash-side"
-            @test row.kwargs["remote_run_id"] == "run-side"
+            @test row.kwargs["remote_ship_id"] == "run-side"
             @test !haskey(row.kwargs, "warnings")
             notify(ev)
 
             same_a = joinpath(home, "same-a")
             same_b = joinpath(home, "same-b")
-            _shipped_run_toml(same_a; hash = "hash-one", run_id = "run-one")
-            _shipped_run_toml(same_b; hash = "hash-two", run_id = "run-two")
+            _shipped_run_toml(same_a; hash = "hash-one", ship_id = "run-one")
+            _shipped_run_toml(same_b; hash = "hash-two", ship_id = "run-two")
             Div = DistSSHQueue.Job
             first = Div(;
                 kind = :go, script = "a.jl", hosts = String[],

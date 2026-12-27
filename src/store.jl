@@ -78,13 +78,13 @@ end
 macOS `ps -o lstart=` follows the process locale and timezone. That `ps` is
 started with `addenv` (`LC_ALL=C`, `TZ=UTC0`), so this process's `ENV` is
 unchanged and a job task cannot inherit those values. Linux reads `/proc`
-through `DistSSHRun.kit_process_start_key` and does not run `ps`. A `.start`
+through `DistSSHRun.DistSSHBase.process_start_key` and does not run `ps`. A `.start`
 written by the previous `withenv` call is the same `ps` text.
 """
 function _process_start_key(pid::Integer)::Union{Nothing, String}
     pid <= 0 && return nothing
     Sys.isapple() && return _macos_ps_start_key(pid)
-    return DistSSHRun.kit_process_start_key(pid)
+    return DistSSHRun.DistSSHBase.process_start_key(pid)
 end
 
 function _macos_ps_start_key(pid::Integer)::Union{Nothing, String}
@@ -361,7 +361,7 @@ function _warn_jobs_not_list(path::AbstractString)
         return true
     end
     fresh || return nothing
-    DistSSHRun.print_warn(
+    DistSSHRun.DistSSHBase.CLI.print_warn(
         "jobs store has a jobs value that is not a list; leaving the file unchanged: $p. DistSSHQueue 0.10 will reject this file.",
     )
     return nothing
@@ -410,7 +410,7 @@ function _job_row(row, path::AbstractString)::Job
             k isa AbstractString || throw(_jobs_store_bad_row(path))
             cleaned_kw[String(k)] = v
         end
-        _validate_run_id_kw!(cleaned_kw)
+        _validate_ship_id_kw!(cleaned_kw)
         row_ver = _job_record_format_version(row, path)
         get(cleaned_kw, _JOB_FORMAT_KW, nothing) === nothing &&
             (cleaned_kw[_JOB_FORMAT_KW] = row_ver)
@@ -441,18 +441,19 @@ function _job_row(row, path::AbstractString)::Job
     end
 end
 
-"""Normalize a persisted `run_id` with DistSSHRun when the key is present."""
-function _validate_run_id_kw!(kwargs::Dict{String, Any})
-    raw = get(kwargs, "run_id", nothing)
-    raw isa AbstractString || return nothing
-    text = strip(String(raw))
-    isempty(text) && return nothing
-    isdefined(DistSSHRun, :validate_run_id) || throw(
-        ErrorException(
-            "DistSSHRun.validate_run_id is required; lockstep with DistSSHRun PR 402",
-        ),
-    )
-    kwargs["run_id"] = DistSSHRun.validate_run_id(text)
+# Keep old rows readable for status and cancellation. Never launch an old
+# pinned job as an unpinned job or interpret a runs/ id as a ships/ id.
+function _reject_run_id(kwargs::Dict{String, Any})
+    haskey(kwargs, "run_id") || return nothing
+    throw(ArgumentError("run_id was removed. Submit again with ship_id from setup ship-tree."))
+end
+
+"""Check a ship pin at submission and when reloading the queue."""
+function _validate_ship_id_kw!(kwargs::Dict{String, Any})
+    haskey(kwargs, "ship_id") || return nothing
+    raw = kwargs["ship_id"]
+    raw isa AbstractString || throw(ArgumentError("ship_id must be a string from setup ship-tree"))
+    kwargs["ship_id"] = DistSSHRun.validate_ship_id(strip(String(raw)))
     return nothing
 end
 

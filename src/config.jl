@@ -437,7 +437,7 @@ function _warn_plan_once!(key::AbstractString, msg::AbstractString)
         return true
     end
     fresh || return nothing
-    DistSSHRun.print_warn(msg)
+    DistSSHRun.DistSSHBase.CLI.print_warn(msg)
     return nothing
 end
 

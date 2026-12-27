@@ -150,7 +150,7 @@ function _teardown_still_alive(store::AbstractString, ids)::Vector{String}
     return String[id for id in ids if id in live]
 end
 
-"""`terminate_run!` each live job. Returns ids that are still alive or that threw."""
+"""`cancel!` each live job. Returns ids that are still alive or that threw."""
 function _teardown_stop_live!(jobs::Vector{Job})::Vector{String}
     still = String[]
     for j in jobs
@@ -160,7 +160,7 @@ function _teardown_stop_live!(jobs::Vector{Job})::Vector{String}
             continue
         end
         try
-            DistSSHRun.terminate_run!(side; kind = j.kind)
+            DistSSHRun.cancel!(side; kind = j.kind)
         catch
             push!(still, j.id)
         end

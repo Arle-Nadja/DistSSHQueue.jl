@@ -62,9 +62,9 @@ function pool_cli(args::Vector{String})::Cint
         return 0
     end
     project = job_project()
-    DistSSHRun.print_header(cli_heading("pool"))
-    DistSSHRun.writeln_field("Project", short_path(project))
-    DistSSHRun.kit_println()
+    DistSSHRun.DistSSHBase.CLI.print_header(cli_heading("pool"))
+    DistSSHRun.DistSSHBase.CLI.writeln_field("Project", short_path(project))
+    DistSSHRun.DistSSHBase.CLI.cli_println()
     session = DistSSHRun.DistSSHSession(;
         project = project,
         workers = tokens,

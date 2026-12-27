@@ -228,9 +228,9 @@ function setup_delete_e2e!(session)
     end
 end
 
-"""Latest `runs/*/src` from `:ship_tree`, or `nothing` when that directory is absent."""
+"""Latest `ships/*/src` from `:ship_tree`, or `nothing` when that directory is absent."""
 function _latest_remote_ship_src(host::AbstractString)::Union{Nothing, String}
-    remote = "ls -1d $(REMOTE_ROOT)/runs/*/src 2>/dev/null | sort | tail -n 1"
+    remote = "ls -1d $(REMOTE_ROOT)/ships/*/src 2>/dev/null | sort | tail -n 1"
     # One argument after the host. OpenSSH joins that into the remote shell
     # command, so the pipe and glob stay inside it. `bash -lc` as its own
     # argv lets the remote shell parse the pipe outside `-c` (`ls` of $HOME).
@@ -242,13 +242,13 @@ end
 
 """Fail with the missing path when `setup!` did not deliver a demo.
 
-Run 0.2 `:ship_tree` extracts under `REMOTE_ROOT/runs/<id>/src`, not `REMOTE_ROOT` itself.
+Run 0.2 `:ship_tree` extracts under `REMOTE_ROOT/ships/<id>/src`, not `REMOTE_ROOT` itself.
 """
 function require_remote_demos!()
     for host in HOSTS
         src = _latest_remote_ship_src(host)
         src === nothing &&
-            error("setup! did not create $(REMOTE_ROOT)/runs/*/src on $host")
+            error("setup! did not create $(REMOTE_ROOT)/ships/*/src on $host")
         for rel in _E2E_DEMO_RELS
             remote = src * "/" * rel
             cmd = `ssh -F $SSH_CONFIG -o BatchMode=yes -o ConnectTimeout=15 $host test -f $remote`
@@ -1301,7 +1301,7 @@ end
                         @test read(joinpath(stage, ".distsshqueue-backup"), String) == "keep\n"
                         @test !ispath(joinpath(stage, ".distsshqueue"))
                         row1 = wait_store_job(qh_store, id1, (:done,); tries = GO_WAIT_TRIES)
-                        snap1 = get(row1.kwargs, "run_id", nothing)
+                        snap1 = get(row1.kwargs, "ship_id", nothing)
                         @test snap1 isa String && !isempty(strip(snap1))
                         listed = read_cli(addenv(qh(["status"]), client_env...))
                         @test status_shows_id(listed, id1)
