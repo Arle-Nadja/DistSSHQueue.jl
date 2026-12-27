@@ -1,6 +1,6 @@
 # Client `qhost:` submit: rsync the job tree onto the queue host.
 #
-# Omit `qhost:` is unchanged (cwd / `DISTRIBUTED_PROJECT_ROOT` on this box).
+# Omit `qhost:` is unchanged (cwd / `DISTSSH_PROJECT_ROOT` on this box).
 # Kit still copies queue host → workers. Inside a git work tree the file list
 # is DistSSHRun's `git_send_list` (the same list as `setup --rsync`). Outside
 # one, rsync keeps its per-directory `.gitignore` filter. `.distsshqueue/`
@@ -126,7 +126,7 @@ end
 
 function kit_verb_and_args(sub::AbstractString, payload::Vector{String})
     if sub == "submit"
-        isempty(payload) && throw(ArgumentError("submit: need `go`, `ride`, or `drive`"))
+        isempty(payload) && throw(ArgumentError("submit: need `go` or `drive`"))
         kit = String(payload[1])
         kit_kind_from_cli(kit)
         return kit, String[String(a) for a in payload[2:end]]
@@ -147,7 +147,7 @@ end
 function rewrite_one_path(arg::AbstractString, local_proj::AbstractString, remote_root::AbstractString)::String
     a = String(arg)
     startswith(a, "-") && return a
-    a in ("go", "drive", "ride", "submit") && return a
+    a in ("go", "drive", "submit") && return a
     looks_like_host_token(a) && return a
     lp = abspath(local_proj)
     in_proj = joinpath(lp, a)
@@ -531,7 +531,7 @@ end
 
 """Rsync the Manifest directory to `~/.distsshqueue/stage/<uuid>` on `host`.
 
-`DISTRIBUTED_PROJECT_ROOT` is the staged project directory, which is a
+`DISTSSH_PROJECT_ROOT` is the staged project directory, which is a
 subdirectory when the job project is a workspace member.
 """
 function stage_job_tree!(
@@ -564,7 +564,7 @@ function stage_job_tree!(
         staged = String[a == raw ? want : a for a in staged]
     end
     env = Dict{String, String}(
-        "DISTRIBUTED_PROJECT_ROOT" => layout.remote_proj,
+        "DISTSSH_PROJECT_ROOT" => layout.remote_proj,
         JOB_ID_ENV => key,
     )
     merge!(env, source_env)

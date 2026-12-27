@@ -74,7 +74,7 @@ julia> import Pkg; Pkg.add("DistSSHQueue")
        |    qhost:NAME                    serve    now, this terminal
        |    submit | status | list-host   enable   again after reboot
        |    watch | cancel | fetch | ...
-       +--------------------------------> then go / ride / drive
+       +--------------------------------> then go / drive
                                           -> workers (host tokens)
 ```
 
@@ -83,23 +83,23 @@ julia> import Pkg; Pkg.add("DistSSHQueue")
 `qhost:HOST` を付ける。`DISTSSHQUEUE_HOST` だけではそこへ SSH しない。
 すでにそのマシンにログインしていれば `qhost:` を省略する (このマシンの cwd
 がジョブの木。配置はこれまでどおり `parent` / `child:`)。手元の試行:
-`DISTSSHQUEUE_LOCAL=1`。`--hosts` / `--julia` は `go` / `ride` / `drive` のまま。
+`DISTSSHQUEUE_LOCAL=1`。`--hosts` / `--julia` は `go` / `drive` のまま。
 
-ホストトークン、`go` / `ride` / `drive` のフラグ、リモートの準備は
+ホストトークン、`go` / `drive` のフラグ、リモートの準備は
 [DistSSHKit のマニュアル](https://yamanori99.github.io/DistSSHKit.jl/stable/)
 にある。
 
 ### submit
 
 1つのargvに4つの入れ子がある。`submit` はキューホストにジョブを置く。
-その後ろは `go` / `ride` / `drive` とその先である。同じ argv をこのマシンで
+その後ろは `go` / `drive` とその先である。同じ argv をこのマシンで
 今走らせる説明は
 [DistSSHKit のマニュアル](https://yamanori99.github.io/DistSSHKit.jl/stable/manual/)
 にある。
 
 ```bash
 julia --project=. -m DistSSHQueue  [qhost:HOST]  submit  drive  parent:4  SCRIPT.jl
-#──────────── Julia ────────────┘  └─ qhost ──┘  submit  └── go / ride / drive ──┘
+#──────────── Julia ────────────┘  └─ qhost ──┘  submit  └── go / drive ──┘
 ```
 
 ```bash
@@ -161,7 +161,7 @@ rsync が各ディレクトリの `.gitignore` を使う。`.distsshqueue-backup
 
 `~/.distsshqueue` はキューを持つ。`qhost:` のジョブツリーは
 `stage/<uuid>/`。`parent` はこの stage をこのマシン上で使う。共有
-config では `DISTRIBUTED_REMOTE_PROJECT_ROOT` を設定しない。`child:`
+config では `DISTSSH_REMOTE_PROJECT_ROOT` を設定しない。`child:`
 へのコピーは `~/stage/<uuid>` のまま分かれる。store はローカルディスク
 （APFS、ext4、WSL2 の Linux ファイルシステム）に置く。NFS と、`/mnt/c`
 のような WSL drvfs は store の場所にしない。
@@ -207,7 +207,7 @@ rsync し、実行前にそこで instantiate する。
 
 - `~/.distsshqueue` も `jobs.toml` も無い。
 - `qhost:` ならコピー先は `~/stage/<uuid>` でジョブごとに違う。共有
-  `config.toml` に `DISTRIBUTED_REMOTE_PROJECT_ROOT` は書かない。
+  `config.toml` に `DISTSSH_REMOTE_PROJECT_ROOT` は書かない。
 - 成果物はここに残らない。キューホストへ収集する。既定 leaf は
   上の `.distssh/<kind>/` だが、custom な `output_dir` はその先へ
   落ち、そのパスは `result_path` として残る (fetch は

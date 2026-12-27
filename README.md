@@ -76,7 +76,7 @@ For everything else, see the
        |    qhost:NAME                    serve    now, this terminal
        |    submit | status | list-host   enable   again after reboot
        |    watch | cancel | fetch | ...
-       +--------------------------------> then go / ride / drive
+       +--------------------------------> then go / drive
                                           -> workers (host tokens)
 ```
 
@@ -87,21 +87,21 @@ on that box: put `qhost:HOST` on the command line.
 Omit `qhost:` (this box's cwd is the job tree; placement is still
 `parent` / `child:`). Local trial:
 `DISTSSHQUEUE_LOCAL=1`. `--hosts` / `--julia` stay on `go` /
-`ride` / `drive`.
+`drive`.
 
-Host tokens, `go` / `ride` / `drive` flags, and remote setup are in the
+Host tokens, `go` / `drive` flags, and remote setup are in the
 [DistSSHKit manual](https://yamanori99.github.io/DistSSHKit.jl/stable/).
 
 ### submit
 
 One argv, four nested pieces. `submit` leaves the job on the queue
-host. After it, the line is `go` / `ride` / `drive` and the
+host. After it, the line is `go` / `drive` and the
 rest. The same argv, started on this machine now, is in the
 [DistSSHKit manual](https://yamanori99.github.io/DistSSHKit.jl/stable/manual/).
 
 ```bash
 julia --project=. -m DistSSHQueue  [qhost:HOST]  submit  drive  parent:4  SCRIPT.jl
-#──────────── Julia ────────────┘  └─ qhost ──┘  submit  └── go / ride / drive ──┘
+#──────────── Julia ────────────┘  └─ qhost ──┘  submit  └── go / drive ──┘
 ```
 
 ```bash
@@ -164,7 +164,7 @@ reach `child:` as well, except `.git/` and local state dirs (`.distssh/`, legacy
 
 `~/.distsshqueue` holds the queue. Each `qhost:` job is a project
 under `stage/<uuid>/`. `parent` runs from that stage on this box. Leave
-`DISTRIBUTED_REMOTE_PROJECT_ROOT` unset in shared config so each
+`DISTSSH_REMOTE_PROJECT_ROOT` unset in shared config so each
 `child:` copy stays `~/stage/<uuid>`. The store is a local disk (APFS,
 ext4, or the WSL2 Linux filesystem). NFS and a WSL drvfs mount such as
 `/mnt/c` are not a store location.
@@ -210,7 +210,7 @@ and instantiated before the run:
 
 - No `~/.distsshqueue`, no `jobs.toml`.
 - After `qhost:` the copy is `~/stage/<uuid>` (unique per job). Do not
-  pin a shared `DISTRIBUTED_REMOTE_PROJECT_ROOT` in `config.toml`.
+  pin a shared `DISTSSH_REMOTE_PROJECT_ROOT` in `config.toml`.
 - Artifacts do not stay here: results are collected back to the queue
   host. The default leaf is `.distssh/<kind>/` shown above; a custom
   `output_dir` lands wherever it points, and that path is stored as
